@@ -13,9 +13,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # ─────────────────────────────────────────
-      # 0) Checkout — dùng checkout v6.0.3+ để hỗ trợ SHA-256
-      # ─────────────────────────────────────────
       - name: Checkout repo
         uses: actions/checkout@v6.0.3
         with:
@@ -24,14 +21,11 @@ jobs:
           clean: true
           submodules: false
 
-      - name: Verify object format
+      - name: Show current commit
         run: |
-          git rev-parse --show-object-format
           git log -1 --oneline
+          git branch -a
 
-      # ─────────────────────────────────────────
-      # 1) Chỉ giải nén đúng file ai.zip
-      # ─────────────────────────────────────────
       - name: Extract ai.zip only
         run: |
           set -e
@@ -60,29 +54,38 @@ jobs:
           echo "── settings.gradle* tìm được ──"
           find extracted -name "settings.gradle*" -type f || echo "(không có)"
 
-      # ─────────────────────────────────────────
-      # 2) Java 17 + Android SDK
-      # ─────────────────────────────────────────
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
+      - name: Setup Android SDK (dùng SDK có sẵn)
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "platform-tools" > /dev/null
+          set -e
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
 
-      # ─────────────────────────────────────────
-      # 3) Tìm project Gradle root
-      # ─────────────────────────────────────────
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version || true
+
+          yes | "$SDKMANAGER" --licenses > /tmp/sdk-licenses.log 2>&1 || true
+
+          yes | "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" > /tmp/sdk-install.log 2>&1 || true
+
+          tail -n 20 /tmp/sdk-install.log
+          ls -la "$ANDROID_HOME/platforms" || true
+          ls -la "$ANDROID_HOME/build-tools" || true
+
       - name: Locate Gradle project root
         id: find
         run: |
@@ -100,9 +103,6 @@ jobs:
           echo "✅ Project root: $ROOT"
           ls -la "$ROOT"
 
-      # ─────────────────────────────────────────
-      # 4) Đảm bảo có Gradle wrapper
-      # ─────────────────────────────────────────
       - name: Ensure Gradle wrapper
         working-directory: ${{ steps.find.outputs.root }}
         run: |
@@ -115,9 +115,6 @@ jobs:
           chmod +x gradlew
           ./gradlew --version
 
-      # ─────────────────────────────────────────
-      # 5) Tạo keystore + keystore.properties
-      # ─────────────────────────────────────────
       - name: Generate release keystore
         run: |
           set -e
@@ -139,9 +136,6 @@ jobs:
           EOF
           cat "${{ steps.find.outputs.root }}/keystore.properties"
 
-      # ─────────────────────────────────────────
-      # 6) Build APK (release, fallback debug)
-      # ─────────────────────────────────────────
       - name: Build Release APK
         working-directory: ${{ steps.find.outputs.root }}
         run: |
@@ -159,9 +153,6 @@ jobs:
           fi
           set -e
 
-      # ─────────────────────────────────────────
-      # 7) Gom APK ra out/
-      # ─────────────────────────────────────────
       - name: Collect APK
         id: apk
         run: |
@@ -180,9 +171,6 @@ jobs:
           echo "📦 APK nguồn: $APK"
           ls -lh out
 
-      # ─────────────────────────────────────────
-      # 8) Upload artifact
-      # ─────────────────────────────────────────
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -190,9 +178,6 @@ jobs:
           path: ${{ steps.apk.outputs.file }}
           retention-days: 30
 
-      # ─────────────────────────────────────────
-      # 9) GitHub Release + APK
-      # ─────────────────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
