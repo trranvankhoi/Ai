@@ -14,20 +14,20 @@ jobs:
 
     steps:
       # ─────────────────────────────────────────
-      # 0) Checkout
+      # 0) Checkout — dùng checkout v6.0.3+ để hỗ trợ SHA-256
       # ─────────────────────────────────────────
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6.0.3
         with:
           fetch-depth: 0
           ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || github.ref_name }}
           clean: true
           submodules: false
 
-      - name: Show current commit
+      - name: Verify object format
         run: |
+          git rev-parse --show-object-format
           git log -1 --oneline
-          git branch -a
 
       # ─────────────────────────────────────────
       # 1) Chỉ giải nén đúng file ai.zip
@@ -35,17 +35,15 @@ jobs:
       - name: Extract ai.zip only
         run: |
           set -e
-
-          echo "── Tất cả file .zip trong repo (để tham khảo) ──"
+          echo "── Tất cả file .zip trong repo ──"
           find . -maxdepth 5 -iname "*.zip" -not -path "./.git/*" | sort || true
 
           mapfile -t AIZIPS < <(find . -maxdepth 5 -iname "ai.zip" -not -path "./.git/*" | sort)
 
           if [ ${#AIZIPS[@]} -eq 0 ]; then
-            echo "❌ Không tìm thấy file tên ai.zip trong repo"
+            echo "❌ Không tìm thấy file tên ai.zip"
             exit 1
           fi
-
           if [ ${#AIZIPS[@]} -gt 1 ]; then
             echo "❌ Tìm thấy nhiều hơn 1 file ai.zip:"
             printf '  - %s\n' "${AIZIPS[@]}"
@@ -53,13 +51,10 @@ jobs:
           fi
 
           ZIP="${AIZIPS[0]}"
-          echo "📦 Tìm thấy đúng file: $ZIP"
-
+          echo "📦 Tìm thấy: $ZIP"
           rm -rf extracted && mkdir -p extracted
           unzip -o "$ZIP" -d extracted > /dev/null
 
-          echo "── Cây thư mục sau giải nén (depth 3) ──"
-          find extracted -maxdepth 3 -type d | sort | head -80
           echo "── gradlew tìm được ──"
           find extracted -name "gradlew" -type f || echo "(không có)"
           echo "── settings.gradle* tìm được ──"
@@ -97,7 +92,7 @@ jobs:
             ROOT=$(find extracted -maxdepth 6 -name "settings.gradle*" -type f | head -n 1 | xargs -r dirname)
           fi
           if [ -z "$ROOT" ]; then
-            echo "❌ Không tìm thấy project Gradle trong extracted"
+            echo "❌ Không tìm thấy project Gradle"
             find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
@@ -154,12 +149,12 @@ jobs:
           ./gradlew clean assembleRelease --no-daemon --stacktrace
           RC=$?
           if [ $RC -ne 0 ]; then
-            echo "⚠️ assembleRelease fail (exit $RC) — thử assembleDebug"
+            echo "⚠️ assembleRelease fail — thử assembleDebug"
             ./gradlew assembleDebug --no-daemon --stacktrace
             RC=$?
           fi
           if [ $RC -ne 0 ]; then
-            echo "❌ Cả assembleRelease và assembleDebug đều fail"
+            echo "❌ Cả hai build đều fail"
             exit 1
           fi
           set -e
@@ -209,4 +204,3 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
