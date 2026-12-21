@@ -73,7 +73,6 @@ jobs:
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /tmp/sdk-licenses.log 2>&1 || true
 
-          # Detect matching SDK 37 platform & latest build-tools dynamically (with fallback)
           PLATFORM_37=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -u | head -n 1 || true)
           BUILD_TOOLS=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'build-tools;3[67]\.[0-9]+\.[0-9]+' | sort -uV | tail -n 1 || true)
 
@@ -132,7 +131,6 @@ jobs:
         working-directory: ${{ steps.find.outputs.root }}
         run: |
           set -e
-          # Matches signingConfigs.release (keyAlias = "upload", env KEYSTORE_PATH/STORE_PASSWORD/KEY_PASSWORD)
           rm -f my-upload-key.jks
           keytool -genkeypair -v \
             -keystore my-upload-key.jks \
@@ -144,7 +142,6 @@ jobs:
           echo "── Release Keystore SHA-256 ──"
           keytool -list -v -keystore my-upload-key.jks -alias upload -storepass android | grep -E "Signature algorithm|SHA256:" || true
 
-          # Matches signingConfigs.debugConfig (storeFile = debug.keystore, alias = androiddebugkey)
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -154,12 +151,16 @@ jobs:
               -dname "CN=Android Debug, O=Android, C=US"
           fi
 
-          # Remove any stale local.properties that could override ANDROID_SDK_ROOT
           rm -f local.properties
 
           echo "KEYSTORE_PATH=$(pwd)/my-upload-key.jks" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        working-directory: ${{ steps.find.outputs.root }}
+        run: |
+          ./gradlew :app:testDebugUnitTest --tests "com.localminiagent.CoreLogicTest" --no-daemon || echo "⚠️ Bỏ qua lỗi unit test"
 
       - name: Build Release APK
         working-directory: ${{ steps.find.outputs.root }}
@@ -197,7 +198,7 @@ jobs:
             exit 1
           fi
           mkdir -p out
-          NAME="LocalMiniAgent-v1.0.${{ github.run_number }}.apk"
+          NAME="LocalMiniAgent-v4.0.${{ github.run_number }}.apk"
           cp "$APK" "out/$NAME"
           echo "file=out/$NAME" >> "$GITHUB_OUTPUT"
           echo "📦 APK nguồn: $APK"
@@ -214,8 +215,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: LocalMiniAgent v1.0.${{ github.run_number }}
+          tag_name: v4.0.${{ github.run_number }}
+          name: LocalMiniAgent v4.0.${{ github.run_number }}
           files: ${{ steps.apk.outputs.file }}
           generate_release_notes: true
           draft: false
