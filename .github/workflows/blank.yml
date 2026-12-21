@@ -1,0 +1,212 @@
+name: Build APK and Release
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      # ─────────────────────────────────────────
+      # 0) Checkout
+      # ─────────────────────────────────────────
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || github.ref_name }}
+          clean: true
+          submodules: false
+
+      - name: Show current commit
+        run: |
+          git log -1 --oneline
+          git branch -a
+
+      # ─────────────────────────────────────────
+      # 1) Chỉ giải nén đúng file ai.zip
+      # ─────────────────────────────────────────
+      - name: Extract ai.zip only
+        run: |
+          set -e
+
+          echo "── Tất cả file .zip trong repo (để tham khảo) ──"
+          find . -maxdepth 5 -iname "*.zip" -not -path "./.git/*" | sort || true
+
+          mapfile -t AIZIPS < <(find . -maxdepth 5 -iname "ai.zip" -not -path "./.git/*" | sort)
+
+          if [ ${#AIZIPS[@]} -eq 0 ]; then
+            echo "❌ Không tìm thấy file tên ai.zip trong repo"
+            exit 1
+          fi
+
+          if [ ${#AIZIPS[@]} -gt 1 ]; then
+            echo "❌ Tìm thấy nhiều hơn 1 file ai.zip:"
+            printf '  - %s\n' "${AIZIPS[@]}"
+            exit 1
+          fi
+
+          ZIP="${AIZIPS[0]}"
+          echo "📦 Tìm thấy đúng file: $ZIP"
+
+          rm -rf extracted && mkdir -p extracted
+          unzip -o "$ZIP" -d extracted > /dev/null
+
+          echo "── Cây thư mục sau giải nén (depth 3) ──"
+          find extracted -maxdepth 3 -type d | sort | head -80
+          echo "── gradlew tìm được ──"
+          find extracted -name "gradlew" -type f || echo "(không có)"
+          echo "── settings.gradle* tìm được ──"
+          find extracted -name "settings.gradle*" -type f || echo "(không có)"
+
+      # ─────────────────────────────────────────
+      # 2) Java 17 + Android SDK
+      # ─────────────────────────────────────────
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "platform-tools" > /dev/null
+
+      # ─────────────────────────────────────────
+      # 3) Tìm project Gradle root
+      # ─────────────────────────────────────────
+      - name: Locate Gradle project root
+        id: find
+        run: |
+          set -e
+          ROOT=$(find extracted -maxdepth 6 -name "gradlew" -type f | head -n 1 | xargs -r dirname)
+          if [ -z "$ROOT" ]; then
+            ROOT=$(find extracted -maxdepth 6 -name "settings.gradle*" -type f | head -n 1 | xargs -r dirname)
+          fi
+          if [ -z "$ROOT" ]; then
+            echo "❌ Không tìm thấy project Gradle trong extracted"
+            find extracted -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+          echo "root=$ROOT" >> $GITHUB_OUTPUT
+          echo "✅ Project root: $ROOT"
+          ls -la "$ROOT"
+
+      # ─────────────────────────────────────────
+      # 4) Đảm bảo có Gradle wrapper
+      # ─────────────────────────────────────────
+      - name: Ensure Gradle wrapper
+        working-directory: ${{ steps.find.outputs.root }}
+        run: |
+          if [ ! -f gradlew ]; then
+            echo "⚠️ Thiếu gradlew, cài Gradle và tạo wrapper..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gradle unzip
+            gradle wrapper --gradle-version 8.7 || gradle wrapper
+          fi
+          chmod +x gradlew
+          ./gradlew --version
+
+      # ─────────────────────────────────────────
+      # 5) Tạo keystore + keystore.properties
+      # ─────────────────────────────────────────
+      - name: Generate release keystore
+        run: |
+          set -e
+          keytool -genkeypair -v \
+            -keystore release.jks \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias app \
+            -storepass android -keypass android \
+            -dname "CN=LocalMiniAgent, OU=Dev, O=LocalMiniAgent, L=HN, ST=HN, C=VN"
+          cp release.jks "${{ steps.find.outputs.root }}/release.jks"
+
+      - name: Write keystore.properties
+        run: |
+          cat > "${{ steps.find.outputs.root }}/keystore.properties" <<EOF
+          storeFile=release.jks
+          storePassword=android
+          keyAlias=app
+          keyPassword=android
+          EOF
+          cat "${{ steps.find.outputs.root }}/keystore.properties"
+
+      # ─────────────────────────────────────────
+      # 6) Build APK (release, fallback debug)
+      # ─────────────────────────────────────────
+      - name: Build Release APK
+        working-directory: ${{ steps.find.outputs.root }}
+        run: |
+          set +e
+          ./gradlew clean assembleRelease --no-daemon --stacktrace
+          RC=$?
+          if [ $RC -ne 0 ]; then
+            echo "⚠️ assembleRelease fail (exit $RC) — thử assembleDebug"
+            ./gradlew assembleDebug --no-daemon --stacktrace
+            RC=$?
+          fi
+          if [ $RC -ne 0 ]; then
+            echo "❌ Cả assembleRelease và assembleDebug đều fail"
+            exit 1
+          fi
+          set -e
+
+      # ─────────────────────────────────────────
+      # 7) Gom APK ra out/
+      # ─────────────────────────────────────────
+      - name: Collect APK
+        id: apk
+        run: |
+          set -e
+          ROOT="${{ steps.find.outputs.root }}"
+          APK=$(find "$ROOT" -path "*/build/outputs/apk/*" -name "*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "❌ Không tìm thấy APK"
+            find "$ROOT" -path "*/build/outputs/*" -type f 2>/dev/null | head -50
+            exit 1
+          fi
+          mkdir -p out
+          NAME="LocalMiniAgent-v1.0.${{ github.run_number }}.apk"
+          cp "$APK" "out/$NAME"
+          echo "file=out/$NAME" >> $GITHUB_OUTPUT
+          echo "📦 APK nguồn: $APK"
+          ls -lh out
+
+      # ─────────────────────────────────────────
+      # 8) Upload artifact
+      # ─────────────────────────────────────────
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalMiniAgent-APK
+          path: ${{ steps.apk.outputs.file }}
+          retention-days: 30
+
+      # ─────────────────────────────────────────
+      # 9) GitHub Release + APK
+      # ─────────────────────────────────────────
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: LocalMiniAgent v1.0.${{ github.run_number }}
+          files: ${{ steps.apk.outputs.file }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
